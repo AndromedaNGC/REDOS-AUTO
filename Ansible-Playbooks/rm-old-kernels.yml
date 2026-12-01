@@ -4,7 +4,7 @@
   become: true
 
   vars:
-    force_remove_kernels: false
+    force_remove_kernels: true
 
   tasks:
     - name: Get currently running kernel release
