@@ -1,10 +1,14 @@
 ---
-- name: Remove old kernel-lt packages except the active kernel
+- name: Remove non-active kernel-lt packages except the running kernel
   hosts: all
   become: true
 
   vars:
     force_remove_kernels: true
+    kernel_pkg_prefixes:
+      - "^kernel-lt$"
+      - "^kernel-lt-core$"
+      - "^kernel-lt-modules"
 
   tasks:
     - name: Get currently running kernel release
@@ -17,27 +21,38 @@
       ansible.builtin.package_facts:
         manager: rpm
 
-    - name: Build list of kernel-lt packages to remove
+    - name: Build list of kernel-lt packages with non-active versions
       ansible.builtin.set_fact:
         kernels_to_remove: >-
-          {{
-            ansible_facts.packages
-            | dict2items
-            | selectattr('key', 'match', '^kernel-lt')
-            | map(attribute='value')
-            | flatten
-            | map(attribute='name')
-            | list
-            | unique
-            | reject('search', running_kernel.stdout | regex_escape)
-            | list
-          }}
+          {% set result = [] %}
+          {% set current_release = running_kernel.stdout | trim %}
+          {% for pkg_name, entries in ansible_facts.packages.items() %}
+            {% set matched_prefix = false %}
+            {% for pat in kernel_pkg_prefixes %}
+              {% if pkg_name is match(pat) %}
+                {% set matched_prefix = true %}
+              {% endif %}
+            {% endfor %}
+            {% if matched_prefix %}
+              {% for entry in entries %}
+                {% set evr = entry.version ~ '-' ~ entry.release ~ ('.' ~ entry.arch if entry.arch else '') %}
+                {% set evr_no_arch = entry.version ~ '-' ~ entry.release %}
+                {% if (current_release not in evr) and (current_release not in evr_no_arch) %}
+                  {% set pkg_spec = pkg_name ~ '-' ~ entry.version ~ '-' ~ entry.release ~ ('.' ~ entry.arch if entry.arch else '') %}
+                  {% if pkg_spec not in result %}
+                    {% set _ = result.append(pkg_spec) %}
+                  {% endif %}
+                {% endif %}
+              {% endfor %}
+            {% endif %}
+          {% endfor %}
+          {{ result }}
 
     - name: Show running kernel and candidate packages
       ansible.builtin.debug:
         msg:
-          - "Running kernel: {{ running_kernel.stdout }}"
-          - "Candidate kernel-lt packages for removal: {{ kernels_to_remove }}"
+          - "Running kernel: {{ running_kernel.stdout | trim }}"
+          - "Candidate packages for removal: {{ kernels_to_remove }}"
           - "Execution mode (force_remove_kernels): {{ force_remove_kernels }}"
 
     - name: Remove non-active kernel-lt packages via dnf
