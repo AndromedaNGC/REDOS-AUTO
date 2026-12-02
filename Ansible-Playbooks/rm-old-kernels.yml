@@ -1,10 +1,11 @@
 ---
-# Удалить все kernel-lt, кроме текущего работающего ядра.
-# Запуск в Semaphore. Требуется подтверждение.
-
 - name: Удалить все, кроме текущего работающего ядра (kernel-lt)
   hosts: all
   gather_facts: false
+  become: true
+
+  collections:
+    - community.general
 
   tasks:
     - name: Вывести предупреждение
@@ -14,7 +15,7 @@
           кроме текущего работающего ядра.
 
     - name: Подтверждение
-      ansible.builtin.prompt:
+      community.general.prompt:
         prompt: "Continue? (y/n)?"
         answer: "y"
       register: _confirmed
@@ -26,17 +27,18 @@
       when: (_confirmed.answer | default('n')) not in ['y', 'Y']
 
     - name: Получить список установленных пакетов kernel-lt
-      ansible.builtin.command: rpm -qa | grep kernel-lt
+      ansible.builtin.command:
+        cmd: rpm -qa | grep kernel-lt
       register: _kernel_rpms
       changed_when: false
-      failed_when: false
 
     - name: Сформировать список пакетов kernel-lt
       ansible.builtin.set_fact:
-        kernel_rpms: "{{ (_kernel_rpms.stdout_lines | reject('equalto', '') | default([])) }}"
+        kernel_rpms: "{{ _kernel_rpms.stdout_lines | reject('equalto', '') | list }}"
 
     - name: Получить текущее ядро
-      ansible.builtin.command: uname -r
+      ansible.builtin.command:
+        cmd: uname -r
       register: _current_kernel
       changed_when: false
 
@@ -46,7 +48,7 @@
 
     - name: Вычислить список пакетов для удаления
       ansible.builtin.set_fact:
-        remove_kernels: "{{ kernel_rpms | reject('search', current_kernel | regex_escape) | list }}"
+        remove_kernels: "{{ kernel_rpms | reject('search', current_kernel) | list }}"
 
     - name: Показать текущее ядро
       ansible.builtin.debug:
@@ -62,13 +64,12 @@
           WARNING: текущее ядро {{ current_kernel }} не входит в список
           установленных kernel-lt. Все пакеты kernel-lt будут удалены.
       when: (kernel_rpms | length > 0)
-            and ((kernel_rpms | select('search', current_kernel | regex_escape) | list) | length == 0)
+            and ((kernel_rpms | select('search', current_kernel) | list) | length == 0)
 
     - name: Удалить устаревшие пакеты kernel-lt
       ansible.builtin.package:
         name: "{{ remove_kernels }}"
         state: absent
-      become: true
       when: remove_kernels | length > 0
 
     - name: Готово
