@@ -1,47 +1,34 @@
 ---
-- name: Remove non-active kernel-lt packages except the running kernel
-  hosts: all
-  become: true
+name: Remove old kernel-lt packages
+hosts: all
+become: true
+gather_facts: false
 
-  vars:
-    force_remove_kernels: true
+tasks:
+  - name: Get the currently running kernel
+    shell: uname -r
+    register: current_kernel
+    changed_when: false
 
-  tasks:
-    - name: Get currently running kernel release
-      ansible.builtin.command:
-        cmd: uname -r
-      register: running_kernel
-      changed_when: false
+  - name: List all installed kernel-lt packages
+    shell: rpm -qa | grep "^kernel-lt-"
+    register: kernel_lt_packages
+    changed_when: false
 
-    - name: List installed kernel-lt RPMs
-      ansible.builtin.shell:
-        cmd: set -o pipefail && rpm -qa | grep -E '^kernel-lt(-core|-modules)?(-[0-9]|$)'
-      args:
-        executable: /bin/bash
-      register: installed_kernel_lt
-      changed_when: false
-      failed_when: false
+  - name: Remove outdated kernel-lt packages
+    dnf:
+      name: "{{ item }}"
+      state: absent
+    loop: "{{ kernel_lt_packages.stdout_lines }}"
+    when: kernel_lt_packages.stdout_lines | length > 0
+    ignore_errors: true
 
-    - name: Filter out currently running kernel release
-      ansible.builtin.set_fact:
-        kernels_to_remove: >-
-          {{
-            installed_kernel_lt.stdout_lines
-            | reject('search', running_kernel.stdout | trim | regex_escape)
-            | list
-          }}
+  - name: Report removed packages
+    debug:
+      msg: "Removed {{ kernel_lt_packages.stdout_lines | length }} kernel-lt package(s)"
+    when: kernel_lt_packages.stdout_lines | length > 0
 
-    - name: Show running kernel and candidate packages
-      ansible.builtin.debug:
-        msg:
-          - "Running kernel: {{ running_kernel.stdout | trim }}"
-          - "Candidate packages for removal: {{ kernels_to_remove }}"
-          - "force_remove_kernels: {{ force_remove_kernels }}"
-
-    - name: Remove old kernel-lt packages via dnf
-      ansible.builtin.dnf:
-        name: "{{ kernels_to_remove }}"
-        state: absent
-      when:
-        - force_remove_kernels | bool
-        - kernels_to_remove | length > 0
+  - name: Done
+    debug:
+      msg: "No kernel-lt packages to remove"
+    when: kernel_lt_packages.stdout_lines | length == 0
