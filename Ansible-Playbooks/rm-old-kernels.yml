@@ -1,68 +1,47 @@
 ---
-- name: Kernel Cleanup with Semaphore Check
+- name: Remove non-active kernel-lt packages except the running kernel
   hosts: all
   become: true
+
   vars:
-    semaphore_enabled: "{{ env_dict.get('SEMAPHORE', false) | default(true) }}" 
-    lock_file_path: "/tmp/kernel_cleanup.lock"
-    
+    force_remove_kernels: true
+
   tasks:
-    - name: Check Semaphore / Lock Status
-      run_raw: "test {{ lock_file_path }} && exit 1 || true"
-      register: result_check_lock
+    - name: Get currently running kernel release
+      ansible.builtin.command:
+        cmd: uname -r
+      register: running_kernel
       changed_when: false
 
-    - name: Fail if locked (Semaphore behavior)
-      fail:
-        msg: "Another cleanup process is running. Lock file exists."
-      when: "'OK' not in result_check_lock.rc.stdout and result_check_lock.rc == 0"
-      ignore_errors: true
+    - name: List installed kernel-lt RPMs
+      ansible.builtin.shell:
+        cmd: set -o pipefail && rpm -qa | grep -E '^kernel-lt(-core|-modules)?(-[0-9]|$)'
+      args:
+        executable: /bin/bash
+      register: installed_kernel_lt
       changed_when: false
+      failed_when: false
 
-    - name: Ensure Kernel Info Gathering
-      command: uname -r
-      register: current_kernel_version_raw
-      check_mode: no
-      when: semaphore_enabled | bool or ansible_env.ANSIBLE_HOST_KEY_TYPE != "ssh-rsa" 
+    - name: Filter out currently running kernel release
+      ansible.builtin.set_fact:
+        kernels_to_remove: >-
+          {{
+            installed_kernel_lt.stdout_lines
+            | reject('search', running_kernel.stdout | trim | regex_escape)
+            | list
+          }}
 
-    - name: Register Current Kernel Version
-      set_fact:
-        current_kernel_short: "{{ current_kernel_version_raw.stdout }}"
-      changed_when: false
+    - name: Show running kernel and candidate packages
+      ansible.builtin.debug:
+        msg:
+          - "Running kernel: {{ running_kernel.stdout | trim }}"
+          - "Candidate packages for removal: {{ kernels_to_remove }}"
+          - "force_remove_kernels: {{ force_remove_kernels }}"
 
-    - name: Find Installated kernel-lt packages
-      command: rpm -qa | grep "^kernel-lt-"
-      register: installed_kernels
-      changed_when: false
-      retries: 3
-      delay: 10
-      loop_control:
-        extend: true
-
-    - name: Filter old kernels (Exclude current running one)
-      set_fact:
-        packages_to_remove: []
-      when: current_kernel_version_raw.stdout is defined
-      run_once: false
-      
-      vars:
-        kernel_pattern_regex: "^kernel-lt-"
-      
-      - name: Logic to exclude current version
-        set_fact:
-          items_to_keep: "{{ installed_kernels.stdout_lines | select('search', '^' + current_kernel_version_short + '$') | list }}"
-          packages_to_remove_list: "{{ installed_kernels.stdout_lines | rejectattr(items_to_keep, 'in') | map('strip') | list }}"
-          
-    - name: Remove old kernel packages
-      community.general.dnf:
-        name: "{{ packages_to_remove_list }}"
+    - name: Remove old kernel-lt packages via dnf
+      ansible.builtin.dnf:
+        name: "{{ kernels_to_remove }}"
         state: absent
       when:
-        - ansible_os_family == "RedHat"
-        - current_kernel_version_raw.stdout is defined
-      ignore_errors: true 
-
-    - name: Cleanup dnf cache
-      community.general.dnf:
-        cleanall: yes
-      changed_when: false
+        - force_remove_kernels | bool
+        - kernels_to_remove | length > 0
