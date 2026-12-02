@@ -1,47 +1,46 @@
 ---
-- name: Remove non-active kernel-lt packages except the running kernel
+- name: Cleanup old kernels
   hosts: all
-  become: true
-
+  become: yes
   vars:
-    force_remove_kernels: true
+    kernel_prefix: "kernel-lt"
 
   tasks:
-    - name: Get currently running kernel release
-      ansible.builtin.command:
-        cmd: uname -r
-      register: running_kernel
-      changed_when: false
+    - name: Gather system facts
+      ansible.builtin.setup:
 
-    - name: List installed kernel-lt RPMs
-      ansible.builtin.shell:
-        cmd: set -o pipefail && rpm -qa | grep -E '^kernel-lt(-core|-modules)?(-[0-9]|$)'
-      args:
-        executable: /bin/bash
-      register: installed_kernel_lt
-      changed_when: false
-      failed_when: false
+    - name: Get installed packages
+      ansible.builtin.package_facts:
+        manager: dnf
 
-    - name: Filter out currently running kernel release
-      ansible.builtin.set_fact:
-        kernels_to_remove: >-
+    - name: Identify kernels to remove
+      set_fact:
+        kernels_to_remove: >
           {{
-            installed_kernel_lt.stdout_lines
-            | reject('search', running_kernel.stdout | trim | regex_escape)
+            ansible_facts.packages.keys() 
+            | select('search=' ~ kernel_prefix) 
+            | reject('equalto', ansible_kernel)
             | list
           }}
 
-    - name: Show running kernel and candidate packages
+    - name: Show kernels to be removed
       ansible.builtin.debug:
-        msg:
-          - "Running kernel: {{ running_kernel.stdout | trim }}"
-          - "Candidate packages for removal: {{ kernels_to_remove }}"
-          - "force_remove_kernels: {{ force_remove_kernels }}"
+        msg: "The following kernels will be removed: {{ kernels_to_remove }}"
+      when: kernels_to_remove | length > 0
 
-    - name: Remove old kernel-lt packages via dnf
+    - name: Remove old kernels
       ansible.builtin.dnf:
         name: "{{ kernels_to_remove }}"
         state: absent
-      when:
-        - force_remove_kernels | bool
-        - kernels_to_remove | length > 0
+      when: kernels_to_remove | length > 0
+
+    - name: Final status
+      ansible.builtin.debug:
+        msg: "FINISHED"
+      when: kernels_to_remove | length > 0
+      failed_when: false
+
+    - name: Abort message if nothing to do
+      ansible.builtin.debug:
+        msg: "ABORTING: No old kernels found to remove."
+      when: kernels_to_remove | length == 0
