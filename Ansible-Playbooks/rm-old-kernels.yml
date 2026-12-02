@@ -1,34 +1,77 @@
 ---
-name: Remove old kernel-lt packages
-hosts: all
-become: true
-gather_facts: false
+# Удалить все kernel-lt, кроме текущего работающего ядра.
+# Запуск в Semaphore. Требуется подтверждение.
 
-tasks:
-  - name: Get the currently running kernel
-    shell: uname -r
-    register: current_kernel
-    changed_when: false
+- name: Удалить все, кроме текущего работающего ядра (kernel-lt)
+  hosts: all
+  gather_facts: false
 
-  - name: List all installed kernel-lt packages
-    shell: rpm -qa | grep "^kernel-lt-"
-    register: kernel_lt_packages
-    changed_when: false
+  tasks:
+    - name: Вывести предупреждение
+      ansible.builtin.debug:
+        msg: >-
+          CAUTION: этот плейбук удаляет все пакеты kernel-lt,
+          кроме текущего работающего ядра.
 
-  - name: Remove outdated kernel-lt packages
-    dnf:
-      name: "{{ item }}"
-      state: absent
-    loop: "{{ kernel_lt_packages.stdout_lines }}"
-    when: kernel_lt_packages.stdout_lines | length > 0
-    ignore_errors: true
+    - name: Подтверждение
+      ansible.builtin.prompt:
+        prompt: "Continue? (y/n)?"
+        answer: "y"
+      register: _confirmed
 
-  - name: Report removed packages
-    debug:
-      msg: "Removed {{ kernel_lt_packages.stdout_lines | length }} kernel-lt package(s)"
-    when: kernel_lt_packages.stdout_lines | length > 0
+    - name: Отмена, если не подтверждено
+      ansible.builtin.meta:
+        fail_json:
+          msg: "ABORTING"
+      when: (_confirmed.answer | default('n')) not in ['y', 'Y']
 
-  - name: Done
-    debug:
-      msg: "No kernel-lt packages to remove"
-    when: kernel_lt_packages.stdout_lines | length == 0
+    - name: Получить список установленных пакетов kernel-lt
+      ansible.builtin.command: rpm -qa | grep kernel-lt
+      register: _kernel_rpms
+      changed_when: false
+      failed_when: false
+
+    - name: Сформировать список пакетов kernel-lt
+      ansible.builtin.set_fact:
+        kernel_rpms: "{{ (_kernel_rpms.stdout_lines | reject('equalto', '') | default([])) }}"
+
+    - name: Получить текущее ядро
+      ansible.builtin.command: uname -r
+      register: _current_kernel
+      changed_when: false
+
+    - name: Установить факт текущего ядра
+      ansible.builtin.set_fact:
+        current_kernel: "{{ _current_kernel.stdout }}"
+
+    - name: Вычислить список пакетов для удаления
+      ansible.builtin.set_fact:
+        remove_kernels: "{{ kernel_rpms | reject('search', current_kernel | regex_escape) | list }}"
+
+    - name: Показать текущее ядро
+      ansible.builtin.debug:
+        msg: "Current kernel: {{ current_kernel }}"
+
+    - name: Показать пакеты для удаления
+      ansible.builtin.debug:
+        msg: "Kernels to remove: {{ remove_kernels }}"
+
+    - name: Предупреждение, если текущее ядро не среди kernel-lt
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: текущее ядро {{ current_kernel }} не входит в список
+          установленных kernel-lt. Все пакеты kernel-lt будут удалены.
+      when: (kernel_rpms | length > 0)
+            and ((kernel_rpms | select('search', current_kernel | regex_escape) | list) | length == 0)
+
+    - name: Удалить устаревшие пакеты kernel-lt
+      ansible.builtin.package:
+        name: "{{ remove_kernels }}"
+        state: absent
+      become: true
+      when: remove_kernels | length > 0
+
+    - name: Готово
+      ansible.builtin.debug:
+        msg: "FINISHED"
+      when: remove_kernels | length > 0
